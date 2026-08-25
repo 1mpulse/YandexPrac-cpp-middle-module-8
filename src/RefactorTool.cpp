@@ -22,8 +22,8 @@ static llvm::cl::OptionCategory ToolCategory("refactor-tool options");
 void RefactorHandler::run(const MatchFinder::MatchResult &Result) {
     auto& Diag = Result.Context->getDiagnostics();
     auto& SM = *Result.SourceManager; // Получаем SourceManager для проверки isInMainFile
-    
-    if (const auto *Dtor = Result.Nodes.getNodeAs<CXXDestructorDecl>("classDecl")) {
+
+    if (const auto *Dtor = Result.Nodes.getNodeAs<CXXDestructorDecl>("nonVirtualDtor")) {
         handle_nv_dtor(Dtor, Diag, SM);
     }
 
@@ -41,7 +41,21 @@ void RefactorHandler::run(const MatchFinder::MatchResult &Result) {
 void RefactorHandler::handle_nv_dtor(const CXXDestructorDecl *Dtor,
                             DiagnosticsEngine &Diag,
                             SourceManager &SM) {
-    //Реализуйте Ваш код ниже
+
+    auto DtorLocation = Dtor->getLocation();
+
+    if (!SM.isWrittenInMainFile(DtorLocation)) {
+        return;
+    }
+
+    const unsigned Location = DtorLocation.getRawEncoding();
+    if (virtualDtorLocations.count(Location) != 0) {
+        return;
+    }
+
+    virtualDtorLocations.insert(Location);
+    Rewrite.InsertTextBefore(DtorLocation, "virtual ");
+
     const unsigned DiagID = Diag.getCustomDiagID(
             DiagnosticsEngine::Remark,
             "Объявлен деструктор"
@@ -84,8 +98,17 @@ void RefactorHandler::handle_crange_for(const VarDecl *LoopVar,
 */
 auto NvDtorMatcher()
 {
-    //todo: замените код ниже, на свою реализацию, необходимо реализовать матчеры для поиска невиртуальных деструкторов
-    return cxxDestructorDecl().bind("classDecl");
+    return cxxRecordDecl(
+        isDefinition(),
+        isDerivedFrom(
+            cxxRecordDecl(
+                has(cxxDestructorDecl(
+                    unless(isVirtual()),
+                    unless(isImplicit())
+                ).bind("nonVirtualDtor"))
+            )
+        )
+    );
 }
 
 auto NoOverrideMatcher()
