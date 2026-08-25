@@ -1,6 +1,7 @@
 #include "clang/ASTMatchers/ASTMatchers.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/Frontend/FrontendActions.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/Tooling.h"
 #include "clang/Tooling/Refactoring.h"
@@ -27,12 +28,11 @@ void RefactorHandler::run(const MatchFinder::MatchResult &Result) {
         handle_nv_dtor(Dtor, Diag, SM);
     }
 
-    if (const auto *Method = Result.Nodes.getNodeAs<CXXMethodDecl>("methodDecl");
-        Method && Method->size_overridden_methods() > 0 && !Method->hasAttr<OverrideAttr>()) {
+    if (const auto *Method = Result.Nodes.getNodeAs<CXXMethodDecl>("missingOverride")) {
         handle_miss_override(Method, Diag, SM);
     }
 
-    if (const auto *LoopVar = Result.Nodes.getNodeAs<VarDecl>("VarDecl")) {
+    if (const auto *LoopVar = Result.Nodes.getNodeAs<VarDecl>("loopVar")) {
         handle_crange_for(LoopVar, Diag, SM);
     }
 }
@@ -42,16 +42,14 @@ void RefactorHandler::handle_nv_dtor(const CXXDestructorDecl *Dtor,
                             DiagnosticsEngine &Diag,
                             SourceManager &SM) {
 
-    auto DtorLocation = Dtor->getLocation();
+    const auto DtorLocation = Dtor->getLocation();
 
-    if (!SM.isWrittenInMainFile(DtorLocation)) {
+    if (!SM.isWrittenInMainFile(DtorLocation))
         return;
-    }
 
     const unsigned Location = DtorLocation.getRawEncoding();
-    if (virtualDtorLocations.count(Location) != 0) {
+    if (virtualDtorLocations.count(Location) != 0)
         return;
-    }
 
     virtualDtorLocations.insert(Location);
     Rewrite.InsertTextBefore(DtorLocation, "virtual ");
@@ -63,11 +61,43 @@ void RefactorHandler::handle_nv_dtor(const CXXDestructorDecl *Dtor,
     Diag.Report(Dtor->getLocation(), DiagID);
 }
 
-//todo: необходимо реализовать обработку случая отсутствие override
 void RefactorHandler::handle_miss_override(const CXXMethodDecl *Method,
                             DiagnosticsEngine &Diag,
                             SourceManager &SM) {
-    //Реализуйте Ваш код ниже
+    const auto MethodLocation = Method->getLocation();
+    if (!SM.isWrittenInMainFile(MethodLocation))
+        return;
+
+    const auto NameEnd = Method->getNameInfo().getEndLoc();
+    bool Invalid = false;
+    StringRef Code = SM.getBufferData(SM.getFileID(NameEnd), &Invalid);
+    if (Invalid)
+        return;
+
+    unsigned Start = SM.getFileOffset(NameEnd);
+    int Parentheses = 0;
+    bool ParametersStarted = false;
+
+    for (unsigned i = Start; i < Code.size(); ++i)
+    {
+        if (Code[i] == '(')
+        {
+            ParametersStarted = true;
+            ++Parentheses;
+        }
+
+        if (Code[i] == ')')
+        {
+            --Parentheses;
+            if (ParametersStarted && !Parentheses)
+            {
+                SourceLocation RParenLocation = NameEnd.getLocWithOffset(i - Start);
+                Rewrite.InsertTextAfterToken(RParenLocation, " override");
+                break;
+            }
+        }
+    }
+
     const unsigned DiagID = Diag.getCustomDiagID(
             DiagnosticsEngine::Remark,
             "Объявлен метод"
@@ -75,11 +105,24 @@ void RefactorHandler::handle_miss_override(const CXXMethodDecl *Method,
     Diag.Report(Method->getLocation(), DiagID);
 }
 
-//todo: необходимо реализовать обработку случая отсутствие & в range-for
 void RefactorHandler::handle_crange_for(const VarDecl *LoopVar,
                                         DiagnosticsEngine &Diag,
                                         SourceManager &SM){
-    // Реализуйте Ваш код ниже
+    const auto VarLocation = LoopVar->getLocation();
+    if (!SM.isWrittenInMainFile(VarLocation))
+        return;
+
+    const auto TypeInfo = LoopVar->getTypeSourceInfo();
+    if (TypeInfo == nullptr)
+        return;
+
+    const auto TypeEnd = TypeInfo->getTypeLoc().getEndLoc();
+    auto InsertLocation = Lexer::getLocForEndOfToken(TypeEnd, 0, SM, Rewrite.getLangOpts());
+    if (InsertLocation.isInvalid())
+        return;
+
+    Rewrite.InsertTextBefore(InsertLocation, "&");
+
     const unsigned DiagID = Diag.getCustomDiagID(
             DiagnosticsEngine::Remark,
             "Объявлена переменная"
@@ -113,14 +156,25 @@ auto NvDtorMatcher()
 
 auto NoOverrideMatcher()
 {
-    //todo: замените код ниже, на свою реализацию, необходимо реализовать матчеры для поиска методов без override
-    return cxxMethodDecl().bind("methodDecl");
+    return cxxMethodDecl(
+        isOverride(),
+        unless(hasAttr(attr::Override)),
+        unless(cxxDestructorDecl()),
+        unless(isImplicit())
+    ).bind("missingOverride");
 }
 
 auto NoRefConstVarInRangeLoopMatcher()
 {
-    //todo: замените код ниже, на свою реализацию, необходимо реализовать матчеры для поиска range-for без &
-    return varDecl().bind("VarDecl");
+    return cxxForRangeStmt(
+        hasLoopVariable(
+            varDecl(
+                hasType(isConstQualified()),
+                unless(hasType(referenceType())),
+                unless(hasType(builtinType()))
+            ).bind("loopVar")
+        )
+    );
 }
 
 // Конструктор принимает Rewriter для изменения кода.
