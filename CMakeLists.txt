@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(clang-tutor)
-
+enable_testing()
 #===============================================================================
 # 0. GET CLANG INSTALLATION DIR
 #===============================================================================
@@ -108,4 +108,5 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 add_subdirectory(tests)
 add_subdirectory(src)
 
-
+add_dependencies(refactor_tool_tests refactor_tool)
+target_compile_definitions(refactor_tool_tests PRIVATE REFACTOR_TOOL_PATH="$<TARGET_FILE:refactor_tool>" TEST_DATA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/tests_data")
