@@ -48,10 +48,9 @@ void RefactorHandler::handle_nv_dtor(const CXXDestructorDecl *Dtor,
         return;
 
     const unsigned Location = DtorLocation.getRawEncoding();
-    if (virtualDtorLocations.count(Location) != 0)
+    if (!virtualDtorLocations.insert(Location).second)
         return;
 
-    virtualDtorLocations.insert(Location);
     Rewrite.InsertTextBefore(DtorLocation, "virtual ");
 
     const unsigned DiagID = Diag.getCustomDiagID(
@@ -110,6 +109,9 @@ void RefactorHandler::handle_crange_for(const VarDecl *LoopVar,
                                         SourceManager &SM){
     const auto VarLocation = LoopVar->getLocation();
     if (!SM.isWrittenInMainFile(VarLocation))
+        return;
+
+    if (LoopVar->getType()->isFundamentalType())
         return;
 
     const auto TypeInfo = LoopVar->getTypeSourceInfo();
